@@ -138,19 +138,21 @@ Check whether any Ingress other than these two uses `ingressClassName: traefik`:
 
 If other applications use this IngressClass, they will also lose Traefik routing when the controller is removed. Stop and plan their migration or removal first.
 
-### 4.4 List Middleware resources
+### 4.4 List Middleware resources (only if the CRD is installed)
+
+The standard Traefik Middleware CRD may not be present in every installation. Check for it first:
 
 ```bash
-kubectl get middleware.traefik.io -A
+if kubectl get crd middlewares.traefik.io >/dev/null 2>&1; then
+  kubectl get middleware.traefik.io -A
+else
+  echo "The standard middlewares.traefik.io CRD is not installed"
+fi
 ```
 
-The known Middleware from this implementation is:
+The original implementation plan referred to a Middleware named `https-redirect` in `micro-app-dev`. During the final removal checks in this lab, however, `middlewares.traefik.io` was not found and Kubernetes reported that the `middleware` resource type was unavailable. Treat that observed final state as authoritative; do not assume this Middleware CRD exists on another installation.
 
-```text
-micro-app-dev / https-redirect
-```
-
-If the command reports other Middleware resources, inspect them. Do not delete resources belonging to another application or another Traefik installation.
+If Middleware resources are listed in another cluster, inspect them. Do not delete resources belonging to another application or another Traefik installation.
 
 ### 4.5 Check other Traefik custom resources and CRDs
 
@@ -159,7 +161,7 @@ kubectl get crd | grep 'traefik.io'
 kubectl api-resources --api-group=traefik.io
 ```
 
-The chart enables the Kubernetes CRD provider. Your known application configuration uses the `Middleware` custom resource. If other Traefik custom resources exist (for example, IngressRoute, TLSOption, TLSStore, or ServersTransport), inspect them before removing any CRD.
+Inspect every CRD and its custom-resource instances before deleting it. The final inventory observed in this lab contained 15 `hub.traefik.io` CRDs and two `traefik.io` CRDs (`middlewaretcps.traefik.io` and `traefikservices.traefik.io`). The standard `middlewares.traefik.io` CRD was not present in the final inventory. See Section 10 for the exact list and cleanup procedure.
 
 ### 4.6 Check the TLS Secret
 
@@ -227,17 +229,18 @@ kubectl get ingress -n micro-app-dev
 
 If there are no other Ingress resources in that namespace, the output should report that no resources were found.
 
-### Remove the redirect Middleware
+### Remove the redirect Middleware, if its CRD exists
+
+A missing CRD causes `kubectl delete middleware...` to fail with an unknown-resource-type error; `--ignore-not-found` does not suppress a missing API type. Guard the command:
 
 ```bash
-kubectl delete middleware.traefik.io https-redirect \
-  -n micro-app-dev --ignore-not-found=true
-```
-
-Verify:
-
-```bash
-kubectl get middleware.traefik.io -n micro-app-dev
+if kubectl get crd middlewares.traefik.io >/dev/null 2>&1; then
+  kubectl delete middleware.traefik.io https-redirect \
+    -n micro-app-dev --ignore-not-found=true
+  kubectl get middleware.traefik.io -n micro-app-dev
+else
+  echo "Middleware CRD is absent; no Middleware object can be managed through this API"
+fi
 ```
 
 ### Remove the website TLS Secret
@@ -377,80 +380,173 @@ Do not delete any cluster-wide Role or ClusterRoleBinding unless its ownership a
 
 ---
 
-## 10. Optional: Remove Traefik CRDs
+## 10. Remove the remaining Traefik CRDs — actual lab cleanup
 
-### Important warning
+### 10.1 Why this step was required
 
-CustomResourceDefinitions (CRDs) are cluster-scoped API definitions. Helm deliberately does not delete CRDs from a chart's `crds/` directory during uninstall because deleting a CRD also deletes **all custom resources of that type across every namespace**. This can affect other applications or another Traefik installation.
+After the Traefik Helm release, namespace, Pods, Services, Ingress resources, IngressClass, and Traefik RBAC had been removed, the cluster still showed 17 Traefik CRD definitions.
 
-Therefore, CRD deletion is optional and should only be performed when:
+The actual CRD inventory from this lab was:
 
-- Traefik is completely removed from this cluster.
-- No other controller or application uses Traefik CRDs.
-- All Traefik custom resources have been inspected and removed or backed up.
-- You understand that deleting a CRD deletes its custom resources cluster-wide.
+**Traefik Hub CRDs — 15**
 
-### 10.1 List Traefik CRDs
-
-```bash
-kubectl get crd | grep 'traefik.io'
+```text
+accesscontrolpolicies.hub.traefik.io
+aiservices.hub.traefik.io
+apiauths.hub.traefik.io
+apibundles.hub.traefik.io
+apicatalogitems.hub.traefik.io
+apiplans.hub.traefik.io
+apiportalauths.hub.traefik.io
+apiportals.hub.traefik.io
+apiratelimits.hub.traefik.io
+apis.hub.traefik.io
+apiversions.hub.traefik.io
+contentitems.hub.traefik.io
+managedapplications.hub.traefik.io
+managedsubscriptions.hub.traefik.io
+uplinks.hub.traefik.io
 ```
 
-### 10.2 List the API resource types provided by those CRDs
+**Traefik Proxy CRDs — 2**
 
-```bash
-kubectl api-resources --api-group=traefik.io -o name
+```text
+middlewaretcps.traefik.io
+traefikservices.traefik.io
 ```
 
-### 10.3 Inspect custom resource instances
+Total: **17 CRDs**.
 
-The following command lists namespaced Traefik custom resources for every resource type that supports listing:
+The custom-resource inventory command returned no instances for these remaining APIs. Do not assume that an empty inventory is true in another cluster; repeat the checks below before deleting CRDs.
 
-```bash
-while IFS= read -r resource; do
-  [ -z "$resource" ] && continue
-  echo "===== $resource ====="
-  kubectl get "$resource" -A --ignore-not-found 2>&1 || true
-done < <(kubectl api-resources --api-group=traefik.io --verbs=list -o name)
+### 10.2 Important finding: standard Middleware CRD was absent
+
+The final checks in this lab returned:
+
+```text
+kubectl get crd middlewares.traefik.io
+Error from server (NotFound): ... "middlewares.traefik.io" not found
+
+kubectl get middleware https-redirect -n micro-app-dev -o yaml
+error: the server doesn't have a resource type "middleware"
 ```
 
-If any custom resource is still needed, do not delete its CRD.
+Therefore, at the time of final cleanup, the standard `middlewares.traefik.io` API and the `https-redirect` Middleware resource were not present. Do not add `middlewares.traefik.io` to the actual deletion list below; it was not one of the 17 remaining CRDs.
 
-### 10.4 Delete CRDs only after explicit review
+### 10.3 Confirm that Traefik itself is already removed
 
-First copy the exact CRD names from:
-
-```bash
-kubectl get crd | grep 'traefik.io'
-```
-
-Then delete only the reviewed Traefik CRDs by their exact names. For example, if the listed CRDs exist and there are no remaining users:
+The following checks were run successfully in this lab:
 
 ```bash
-kubectl delete crd \
-  middlewares.traefik.io \
-  ingressroutes.traefik.io \
-  ingressroutetcps.traefik.io \
-  ingressrouteudps.traefik.io \
-  tlsoptions.traefik.io \
-  tlsstores.traefik.io \
-  serverstransports.traefik.io \
-  serverstransporttcps.traefik.io
+helm list -A | grep -i traefik
+kubectl get pods -A | grep -i traefik
+kubectl get svc -A | grep -i traefik
+kubectl get ingress -A
+kubectl get ingressclass
+kubectl get clusterrole,clusterrolebinding | grep -i traefik
+kubectl get namespace traefik
 ```
 
-**Do not run the example blindly.** Some CRDs may not exist in your cluster, and a different installation may have additional CRDs. Use the names returned by your own cluster and delete only those confirmed to belong exclusively to the removed Traefik installation.
+Expected cleanup behavior:
 
-Verify afterward:
+- `helm list` returns no Traefik release.
+- Pod and Service searches return no Traefik resources.
+- `kubectl get ingress -A` reports no Ingress resources in this lab after removal.
+- `kubectl get ingressclass` reports no IngressClass resources in this lab.
+- No Traefik ClusterRole or ClusterRoleBinding is listed.
+- The `traefik` namespace is `NotFound`.
+
+### 10.4 Back up the exact remaining CRD definitions
+
+Run on `ks@master` before deleting the CRDs:
 
 ```bash
-kubectl get crd | grep 'traefik.io'
+CRDS=(
+  accesscontrolpolicies.hub.traefik.io
+  aiservices.hub.traefik.io
+  apiauths.hub.traefik.io
+  apibundles.hub.traefik.io
+  apicatalogitems.hub.traefik.io
+  apiplans.hub.traefik.io
+  apiportalauths.hub.traefik.io
+  apiportals.hub.traefik.io
+  apiratelimits.hub.traefik.io
+  apis.hub.traefik.io
+  apiversions.hub.traefik.io
+  contentitems.hub.traefik.io
+  managedapplications.hub.traefik.io
+  managedsubscriptions.hub.traefik.io
+  uplinks.hub.traefik.io
+  middlewaretcps.traefik.io
+  traefikservices.traefik.io
+)
+
+BACKUP="$HOME/traefik-crds-backup-$(date +%F-%H%M%S).yaml"
+kubectl get crd "${CRDS[@]}" -o yaml > "$BACKUP"
+printf 'CRD definitions backed up to: %s\n' "$BACKUP"
+kubectl get crd "${CRDS[@]}" -o name | wc -l
 ```
 
-If no Traefik CRDs remain, the command returns no matching rows.
+The count should be `17`. This backup contains the CRD definitions only. It is not a backup of custom-resource objects or application data.
 
-### Gateway API CRDs
+### 10.5 Check for custom-resource instances one final time
 
-Do not delete `gateway.networking.k8s.io` CRDs as part of this Traefik cleanup unless you separately confirm that Gateway API is not used by any other component. Gateway API CRDs are shared cluster APIs and are not the same as Traefik's `traefik.io` CRDs.
+```bash
+FOUND=0
+
+for resource in "${CRDS[@]}"; do
+  echo "Checking $resource"
+  OBJECTS=$(kubectl get "$resource" -A -o name 2>/dev/null)
+
+  if [ -n "$OBJECTS" ]; then
+    echo "WARNING: custom-resource objects found:"
+    echo "$OBJECTS"
+    FOUND=1
+  fi
+done
+
+if [ "$FOUND" -eq 0 ]; then
+  echo "SUCCESS: No Traefik custom-resource instances found"
+else
+  echo "STOP: Inspect and back up the listed objects before deleting CRDs"
+fi
+```
+
+**Stop if any custom-resource instances are reported.** Identify their owners and confirm they are not needed before continuing. Deleting a CRD also deletes every custom resource of that type across the cluster.
+
+### 10.6 Delete only the 17 CRDs observed in this lab
+
+Proceed only when all the following are true:
+
+- The Traefik Helm release is gone.
+- The dedicated `traefik` namespace is gone.
+- No Traefik Pods, Services, Ingress resources, IngressClass, or Traefik RBAC remain.
+- The final custom-resource inventory is empty.
+- The CRD definition backup has been created.
+- No other controller or application uses these CRDs.
+
+Then run:
+
+```bash
+kubectl delete crd "${CRDS[@]}" --wait=true
+```
+
+This command deletes the exact 17 CRD names listed in Section 10.4. It does not delete Kubernetes core CRDs, Vault/VSO CRDs, or PostgreSQL resources.
+
+### 10.7 Verify that no Traefik CRDs remain
+
+```bash
+kubectl get crd | grep -E 'traefik.io' \
+  || echo "SUCCESS: No Traefik CRDs remaining"
+```
+
+Expected:
+
+```text
+SUCCESS: No Traefik CRDs remaining
+```
+
+Do not remove Gateway API CRDs (`gateway.networking.k8s.io`) as part of this procedure unless they have been independently checked and are no longer used by any other component.
 
 ---
 
@@ -574,15 +670,22 @@ kubectl get namespace traefik
 # Traefik IngressClass should be absent if it was safe to remove
 kubectl get ingressclass traefik
 
-# Dev Ingress and Middleware should be absent
+# Dev Ingress should be absent
 kubectl get ingress -n micro-app-dev
-kubectl get middleware.traefik.io -n micro-app-dev
+
+# The standard Middleware CRD was absent in the observed final lab state.
+kubectl get crd middlewares.traefik.io 2>/dev/null \
+  || echo "SUCCESS: Middleware CRD is absent"
 
 # Website TLS Secret should be absent
 kubectl get secret microapp-local-tls -n micro-app-dev
 
 # Traefik Service should be absent
 kubectl get svc -A | grep -i traefik
+
+# No Traefik CRDs should remain after Section 10 cleanup
+kubectl get crd | grep -E 'traefik.io' \
+  || echo "SUCCESS: No Traefik CRDs remaining"
 ```
 
 `NotFound` or no matching rows are expected for resources that were selected for removal. If you intentionally retained CRDs, they may still appear in `kubectl get crd`.
@@ -622,7 +725,41 @@ Do not reuse an old TLS private key or CA without first checking its validity an
 
 ---
 
-## 15. Summary
+## 15. Final removal result recorded for this lab
+
+The user confirmed completion of the final Traefik cleanup. The preceding verification output showed:
+
+- Helm reported no Traefik release.
+- The `traefik` namespace was `NotFound`.
+- No Traefik Pods or Services were listed.
+- No Ingress resources or IngressClass resources were listed.
+- No Traefik ClusterRole or ClusterRoleBinding was listed.
+- The standard `middlewares.traefik.io` CRD and `https-redirect` Middleware API were absent.
+- The only remaining Traefik API definitions were the 15 Hub CRDs and 2 Proxy CRDs listed in Section 10.
+- The earlier custom-resource inventory for these 17 CRDs returned no object names.
+- The final CRD cleanup was subsequently confirmed as completed by the user.
+
+For a repeatable verification after the cleanup, run:
+
+```bash
+kubectl get crd | grep -E 'traefik.io' \
+  || echo "SUCCESS: No Traefik CRDs remaining"
+
+kubectl get pods -A | grep -i traefik \
+  || echo "SUCCESS: No Traefik Pods"
+
+kubectl get svc -A | grep -i traefik \
+  || echo "SUCCESS: No Traefik Services"
+
+helm list -A | grep -i traefik \
+  || echo "SUCCESS: No Traefik Helm releases"
+```
+
+The expected result is no matching Traefik CRDs, Pods, Services, or Helm releases. This final verification should be performed on the cluster being cleaned; a previous run's output is not a substitute for checking the current state.
+
+---
+
+## 16. Summary
 
 This runbook removes Traefik in a controlled order:
 
@@ -633,7 +770,7 @@ This runbook removes Traefik in a controlled order:
 5. Uninstall the `traefik` Helm release.
 6. Verify and remove the Traefik IngressClass if it remains and is unused.
 7. Remove the dedicated `traefik` namespace if it is empty and dedicated to this controller.
-8. Optionally remove Traefik CRDs after confirming that no custom resources or other controllers depend on them.
+8. Remove the 17 Traefik CRDs observed in this lab after confirming that no custom resources or other controllers depend on them.
 9. Optionally clean up the Windows hostname, CA trust, local certificate files and Helm repository entry.
 10. Verify that the application, Vault and VSO remain intact.
 
@@ -641,7 +778,7 @@ This runbook removes Traefik in a controlled order:
 
 ---
 
-## 16. Official references
+## 17. Official references
 
 - Traefik Helm chart: https://github.com/traefik/traefik-helm-chart
 - Traefik Helm chart release `43.0.0`: https://github.com/traefik/traefik-helm-chart/releases/tag/v43.0.0
